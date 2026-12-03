@@ -74,17 +74,21 @@ function Assert-Absent($path) {
     if (Test-Path -LiteralPath $path) { throw "Unexpected path $path" }
 }
 function Run-Installer($expectedExit, $installer, [string[]]$arguments = @()) {
-    $savedProfile = [Environment]::GetEnvironmentVariable('USERPROFILE', 'Process')
+    $homeVariable = 'HOME'
+    if ($windows) {
+        $homeVariable = 'USERPROFILE'
+    }
+    $savedHome = [Environment]::GetEnvironmentVariable($homeVariable, 'Process')
     Push-Location -LiteralPath $runDir
     try {
-        $env:USERPROFILE = $testHome
+        [Environment]::SetEnvironmentVariable($homeVariable, $testHome, 'Process')
         $ErrorActionPreference = 'Continue'
         $PSNativeCommandUseErrorActionPreference = $false
         $script:installerOutput = @(& $hostExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $installer 'install.ps1') @arguments 2>&1 |
             ForEach-Object { $_.ToString() })
         $actualExit = $LASTEXITCODE
     } finally {
-        [Environment]::SetEnvironmentVariable('USERPROFILE', $savedProfile, 'Process')
+        [Environment]::SetEnvironmentVariable($homeVariable, $savedHome, 'Process')
         Pop-Location
     }
     if ($actualExit -ne $expectedExit) {
@@ -171,15 +175,52 @@ function Set-InterruptedUpgrade($path, $next) {
         [IO.File]::Copy((Join-Path $next "kit/.claude/$relative"), (Join-Path $path ".claude/$relative"), $true)
     }
 }
+function Save-RepoSnapshot {
+    $repoClaude = Join-Path $repo '.claude'
+    if ([IO.Directory]::Exists($repoClaude)) { Copy-Tree $repoClaude $before }
+    Get-ChildItem -LiteralPath $repo -Force -Name
+}
+function Assert-RepoSnapshot($repoEntries) {
+    $repoClaude = Join-Path $repo '.claude'
+    Assert-Paths ([string[]]@(Get-ChildItem -LiteralPath $repo -Force -Name)) $repoEntries $repo
+    if ([IO.Directory]::Exists($before)) { Assert-Tree $repoClaude $before }
+    else { Assert-Absent $repoClaude }
+}
 function Assert-Usage([string[]]$arguments = @()) {
     Run-Installer 2 $repo $arguments
     Assert-Tree $project $empty
     Assert-Absent (Join-Path $testHome '.claude')
     Assert-Tree $runDir $empty
     Assert-Absent $missing
-    Assert-Paths ([string[]]@(Get-ChildItem -LiteralPath $repo -Force -Name)) $repoEntries $repo
-    if ([IO.Directory]::Exists($before)) { Assert-Tree $repoClaude $before }
-    else { Assert-Absent $repoClaude }
+    Assert-RepoSnapshot $repoEntries
+}
+function Save-HomeSnapshot {
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        # Windows PowerShell can create AppData\Roaming in the redirected home.
+        New-Directory (Join-Path $testHome 'AppData/Roaming')
+    }
+    $snapshot = Join-Path $caseDir 'before-home'
+    Copy-Tree $testHome $snapshot
+    $snapshot
+}
+function New-DirectoryLink($link, $destination) {
+    $linkTypes = 'SymbolicLink', 'Junction'
+    Push-Location -LiteralPath ([IO.Path]::GetDirectoryName($link))
+    try {
+        foreach ($itemType in $linkTypes) {
+            if ($itemType -eq 'Junction' -and -not $windows) { break }
+            try { [void](New-Item -Path ([IO.Path]::GetFileName($link)) -ItemType $itemType -Target $destination) }
+            catch { } # Check the resulting item even when creation reports an error.
+            $linkType = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue |
+                Select-Object -ExpandProperty LinkType
+            if ($linkType -in $linkTypes) { return $linkType }
+        }
+    } finally { Pop-Location }
+}
+function Remove-DirectoryLink($link) {
+    $linkType = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue |
+        Select-Object -ExpandProperty LinkType
+    if ($linkType -in 'SymbolicLink', 'Junction') { [IO.Directory]::Delete($link) }
 }
 
 function Test-Case($id) {
@@ -225,7 +266,14 @@ function Test-Case($id) {
             Write-Fixture $liveDocument
             Copy-Tree $project $before
             Run-Installer 1 $repo @($project)
-            if (-not ($installerOutput -cmatch 'Run with --force / -Force')) { throw 'Modified-file remedy missing' }
+            $pristine = Join-Path $project '.claude/team/pristine'
+            $remedy = 'Run with --force / -Force to overwrite or remove them, or restore them from ' +
+                "$pristine$([IO.Path]::DirectorySeparatorChar)."
+            if ($installerOutput -cnotcontains $remedy) { throw 'Modified-file remedy missing' }
+            Assert-Tree $project $before
+            Run-Installer 0 $repo @($project, '-Force', '-DryRun')
+            if ($installerOutput -cnotcontains "would update $liveDocument (modified)") { throw 'Dry-run update did not report a modification' }
+            Assert-NoWrites
             Assert-Tree $project $before
             Run-Installer 0 $repo @($project, '-Force')
             Assert-File $liveDocument (Join-Path $repo "kit/.claude/$document")
@@ -233,6 +281,7 @@ function Test-Case($id) {
             Run-Installer 1 $repo @($project, '-Uninstall')
             Assert-Tree $project $before
             Run-Installer 0 $repo @($project, '-Uninstall', '-Force')
+            if ($installerOutput -cnotcontains "remove $liveDocument (modified)") { throw 'Forced removal did not report a modification' }
             Assert-Tree $project $empty
         }
         'C07' {
@@ -242,7 +291,13 @@ function Test-Case($id) {
             Assert-File (Join-Path $project ".claude/$settings") (Join-Path $caseDir 'settings')
             Run-Installer 0 $repo @($project, '-Uninstall')
             if (-not ($installerOutput -cmatch '^remove .*team-settings\.md \(Fable: off\)$')) { throw 'Removed settings did not report Fable: off' }
-            Assert-Absent (Join-Path $project ".claude/$settings")
+            $liveSettings = Join-Path $project ".claude/$settings"
+            Assert-Absent $liveSettings
+            Run-Installer 0 $repo @($project)
+            [IO.File]::AppendAllText($liveSettings, "`nFable: on`n", $encoding)
+            Run-Installer 0 $repo @($project, '-Uninstall')
+            if ($installerOutput -cnotcontains "remove $liveSettings (Fable: unreadable)") { throw 'Duplicate Fable lines were not reported as unreadable' }
+            Assert-Absent $liveSettings
         }
         'C08' {
             $next = New-Next
@@ -259,6 +314,7 @@ function Test-Case($id) {
             Run-Installer 1 $repo @($project)
             Assert-Tree $project $before
             Run-Installer 0 $repo @($project, '-Force')
+            if (-not ($installerOutput -cmatch '^downgraded ')) { throw 'Forced downgrade summary missing' }
             Assert-Version $project $repo
         }
         'C09' {
@@ -303,6 +359,7 @@ function Test-Case($id) {
             $testHome = $project
             $homeClaude = Join-Path $testHome '.claude'
             Run-Installer 0 $repo @('-User')
+            if ($installerOutput -cnotcontains "Records are written to each project's .claude/team-records/ and are yours to commit or ignore.") { throw 'User-level records note missing' }
             Assert-Install $testHome $repo -UserHome
             Copy-Tree $homeClaude $before
             Run-Installer 0 $repo @('-User')
@@ -312,9 +369,7 @@ function Test-Case($id) {
             Assert-Absent $homeClaude
         }
         'C12' {
-            [string[]]$repoEntries = @(Get-ChildItem -LiteralPath $repo -Force -Name)
-            $repoClaude = Join-Path $repo '.claude'
-            if ([IO.Directory]::Exists($repoClaude)) { Copy-Tree $repoClaude $before }
+            [string[]]$repoEntries = @(Save-RepoSnapshot)
             $missing = Join-Path $caseDir 'missing [a] project'
             Assert-Usage
             Assert-Usage @('-User', $project)
@@ -413,7 +468,11 @@ function Test-Case($id) {
                 }
                 Run-Installer 3 $repo @($project, '-Force')
                 $message = "I/O error at $liveDocument. Fix the cause (for example a locked file or a directory you cannot write), then run the same command again."
-                if ($installerOutput -cnotcontains $message) { throw 'I/O error did not give retry instructions' }
+                $messageIndex = [Array]::IndexOf($installerOutput, $message)
+                if ($messageIndex -lt 0) { throw 'I/O error did not give retry instructions' }
+                if ($messageIndex + 1 -ge $installerOutput.Count -or $installerOutput[$messageIndex + 1] -cnotmatch '^Cause: .') {
+                    throw 'I/O error was not followed by a cause'
+                }
             } finally {
                 if ($lock) { $lock.Dispose() }
                 if ($sealed) {
@@ -450,19 +509,8 @@ function Test-Case($id) {
             $destination = Join-Path $linkedProject '.claude'
             $link = Join-Path $project '.claude'
             New-Directory $destination
-            $linkTypes = 'SymbolicLink', 'Junction'
-            Push-Location -LiteralPath $project
-            try {
-                foreach ($itemType in $linkTypes) {
-                    if ($itemType -eq 'Junction' -and -not $windows) { break }
-                    try { [void](New-Item -Path '.claude' -ItemType $itemType -Target $destination) }
-                    catch { } # Check the resulting item even when creation reports an error.
-                    $linkType = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue |
-                        Select-Object -ExpandProperty LinkType
-                    if ($linkType -in $linkTypes) { break }
-                }
-            } finally { Pop-Location }
-            if ($linkType -notin $linkTypes) { return 'skip' }
+            $linkType = New-DirectoryLink $link $destination
+            if (-not $linkType) { return 'skip' }
             try {
                 Run-Installer 0 $repo @($project)
                 Assert-Install $linkedProject $repo
@@ -470,9 +518,7 @@ function Test-Case($id) {
                 if ((Get-Item -LiteralPath $link -Force).LinkType -ne $linkType) { throw 'Target link was removed' }
                 Assert-Tree $destination $empty
             } finally {
-                $remainingLinkType = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue |
-                    Select-Object -ExpandProperty LinkType
-                if ($remainingLinkType -in $linkTypes) { [IO.Directory]::Delete($link) }
+                Remove-DirectoryLink $link
             }
         }
         'C22' {
@@ -564,6 +610,164 @@ function Test-Case($id) {
             if ($installerOutput -cnotcontains $liveAgent) { throw 'Foreign agent path missing' }
             Assert-Tree $project $beforeNext
         }
+        'C26' {
+            $shell = Get-Command sh -CommandType Application -TotalCount 1 -ErrorAction SilentlyContinue
+            if (-not $shell) { return 'skip' }
+            $shellScript = Join-Path $repo 'install.sh'
+            $shellProject = $project
+            $shellHome = $testHome
+            if ($windows) {
+                $shellScript = $shellScript.Replace('\', '/')
+                $shellProject = $shellProject.Replace('\', '/')
+                $shellHome = $shellHome.Replace('\', '/')
+            }
+            $savedHome = [Environment]::GetEnvironmentVariable('HOME', 'Process')
+            Push-Location -LiteralPath $runDir
+            try {
+                $env:HOME = $shellHome
+                & {
+                    $ErrorActionPreference = 'Continue'
+                    $PSNativeCommandUseErrorActionPreference = $false
+                    $otherOutput = @(& $shell.Source $shellScript $shellProject 2>&1)
+                    if ($LASTEXITCODE -ne 0) { throw "Shell installer failed: $($otherOutput -join ' ')" }
+                }
+            } finally {
+                [Environment]::SetEnvironmentVariable('HOME', $savedHome, 'Process')
+                Pop-Location
+            }
+            Assert-Install $project $repo
+            Copy-Tree $project $before
+            Run-Installer 0 $repo @($project)
+            Assert-NoWrites
+            if (-not ($installerOutput -cmatch '^unchanged ')) { throw 'Mixed install did not report unchanged' }
+            Assert-Tree $project $before
+            Run-Installer 0 $repo @($project, '-Uninstall')
+            Assert-Tree $project $empty
+        }
+        'C27' {
+            Write-Fixture (Join-Path $project '.claude')
+            Copy-Tree $project $before
+            Run-Installer 1 $repo @($project)
+            if (-not ($installerOutput -cmatch '^Unsafe path:')) { throw 'Install did not report an unsafe .claude file' }
+            Assert-Tree $project $before
+            Run-Installer 1 $repo @($project, '-Uninstall')
+            if (-not ($installerOutput -cmatch '^Unsafe path:')) { throw 'Uninstall did not report an unsafe .claude file' }
+            Assert-Tree $project $before
+        }
+        'C28' {
+            Run-Installer 0 $repo @($project)
+            Write-Latin1 (Join-Path $project '.claude/team/VERSION') "0.3`n"
+            Copy-Tree $project $before
+            Run-Installer 1 $repo @($project)
+            if (-not ($installerOutput -cmatch '^Invalid installed version:')) { throw 'Invalid installed version diagnostic missing' }
+            Assert-Tree $project $before
+        }
+        'C29' {
+            $next = New-KitCopy
+            Write-Fixture (Join-Path $next 'kit/.claude/team-records/x.md')
+            $beforeHome = Save-HomeSnapshot
+            Run-Installer 2 $next @($project)
+            if (-not ($installerOutput -cmatch '^Reserved kit path:')) { throw 'Reserved kit path diagnostic missing' }
+            Assert-Tree $project $empty
+            Assert-Tree $testHome $beforeHome
+            Assert-Tree $runDir $empty
+        }
+        'C30' {
+            $link = Join-Path $project '.claude/rules'
+            $destination = Join-Path $caseDir 'linked-target'
+            $beforeTarget = Join-Path $caseDir 'before-target'
+            Write-Fixture (Join-Path $destination 'notes.md')
+            New-Directory (Join-Path $project '.claude')
+            Copy-Tree $project $before
+            Copy-Tree $destination $beforeTarget
+            $linkType = New-DirectoryLink $link $destination
+            if (-not $linkType) { return 'skip' }
+            try {
+                $linkTarget = (Get-Item -LiteralPath $link -Force).Target -join [char]10
+                Run-Installer 1 $repo @($project)
+                if (-not ($installerOutput -cmatch 'link \.claude itself instead')) { throw 'Linked rules remedy missing' }
+                $rules = Get-Item -LiteralPath $link -Force
+                if ($rules.LinkType -ne $linkType -or ($rules.Target -join [char]10) -cne $linkTarget) { throw 'Rules link changed' }
+                Assert-Tree $destination $beforeTarget
+            } finally {
+                Remove-DirectoryLink $link
+            }
+            Assert-Tree $project $before
+        }
+        'C31' {
+            [string[]]$repoEntries = @(Save-RepoSnapshot)
+            $beforeHome = Save-HomeSnapshot
+            Run-Installer 0 $repo @('-Help')
+            if (-not ($installerOutput -cmatch '^Usage:')) { throw 'Help usage missing' }
+            Assert-NoWrites
+            Assert-Tree $project $empty
+            Assert-Tree $testHome $beforeHome
+            Assert-Tree $runDir $empty
+            Assert-RepoSnapshot $repoEntries
+        }
+        'C32' {
+            $notes = Join-Path $project '.claude/team/pristine/notes.md'
+            Write-Fixture $notes
+            Copy-Tree $project $before
+            Run-Installer 1 $repo @($project)
+            if ($installerOutput -cnotcontains "Path blocks installation: $notes") { throw 'Install did not report foreign pristine notes' }
+            Assert-Tree $project $before
+            Run-Installer 1 $repo @($project, '-Uninstall')
+            if ($installerOutput -cnotcontains "Path blocks installation: $notes") { throw 'Uninstall did not report foreign pristine notes' }
+            Assert-Tree $project $before
+        }
+        'C33' {
+            $next = New-Next
+            $kitExtra = Join-Path $next 'kit/.claude/extra/team-extra.md'
+            $liveExtra = Join-Path $project '.claude/extra/team-extra.md'
+            Write-Fixture $kitExtra
+            Run-Installer 0 $next @($project)
+            Assert-File $liveExtra $kitExtra
+            Run-Installer 0 $repo @($project, '-Force')
+            Assert-Absent (Join-Path $project '.claude/extra')
+            Assert-Absent (Join-Path $project '.claude/team/pristine/extra')
+            Run-Installer 0 $next @($project)
+            Assert-File $liveExtra $kitExtra
+            Run-Installer 0 $next @($project, '-Uninstall')
+            Assert-Tree $project $empty
+        }
+        'C34' {
+            Run-Installer 0 $repo @($project)
+            $escape = [char]0x1b
+            if ([IO.Path]::GetInvalidFileNameChars() -contains $escape) { return 'skip' }
+            $pristine = Join-Path $project '.claude/team/pristine'
+            try {
+                Write-Fixture (Join-Path $pristine "junk${escape}name.txt")
+            } catch [ArgumentException], [IO.IOException], [NotSupportedException], [UnauthorizedAccessException] {
+                return 'skip'
+            }
+            Copy-Tree $project $before
+            Run-Installer 0 $repo @($project, '-Uninstall', '-DryRun')
+            if ($installerOutput -cmatch '\x1b') { throw 'Dry-run output contains an escape byte' }
+            $displayJunk = Join-Path $pristine 'junk?name.txt'
+            if ($installerOutput -cnotcontains "would remove $displayJunk") { throw 'Pristine junk path was not sanitized' }
+            Assert-NoWrites
+            Assert-Tree $project $before
+        }
+        'C35' {
+            $emptyHome = Save-HomeSnapshot
+            Run-Installer 0 $repo @('-User')
+            Run-Installer 0 $repo @($project)
+            $precedenceNote = 'A project install takes precedence over a user-level install in that project.'
+            if ($installerOutput -cnotcontains $precedenceNote) {
+                throw 'Project precedence note missing'
+            }
+            Run-Installer 0 $repo @($project, '-Uninstall')
+            Run-Installer 0 $repo @('-User', '-Uninstall')
+            Assert-Tree $project $empty
+            Assert-Tree $testHome $emptyHome
+        }
+        'C36' {
+            Run-Installer 0 $repo @($project)
+            [IO.File]::Delete((Join-Path $project ".claude/team/pristine/$agent"))
+            Run-Installer 0 $repo @($project, '-Uninstall')
+            Assert-Tree $project $empty
+        }
         default { throw "Unknown case $id" }
     }
 }
@@ -594,6 +798,17 @@ C22 read-only-kit
 C23 stage-leftover
 C24 uninstall-not-installed
 C25 adopt-live
+C26 mixed-installers
+C27 claude-file
+C28 invalid-version
+C29 reserved-kit-path
+C30 linked-rules
+C31 help
+C32 foreign-pristine
+C33 dropped-directory
+C34 control-characters
+C35 precedence
+C36 adopt-uninstall
 '@ -split '\r?\n'
 $passed = 0
 $failed = 0
@@ -623,6 +838,6 @@ foreach ($caseName in $cases) {
     }
 }
 "$passed passed, $failed failed, $skipped skipped"
-if ($cases.Count -ne 25 -or $passed + $failed + $skipped -ne $cases.Count) { throw 'Expected 25 case results' }
+if ($cases.Count -ne 36 -or $passed + $failed + $skipped -ne $cases.Count) { throw 'Expected 36 case results' }
 if ($failed) { exit 1 }
 exit 0

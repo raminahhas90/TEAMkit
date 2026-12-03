@@ -95,15 +95,22 @@ interrupted_upgrade() {
     cp "$next/kit/.claude/$agent" "$1/.claude/$agent"
 }
 repo_entries() { find "$repo/." ! -name . -prune | sort; }
+snapshot_repo() {
+    repo_entries > "$case_dir/repo-entries"
+    if [ -d "$repo/.claude" ]; then cp -R "$repo/.claude" "$before"; fi
+}
+same_repo() {
+    repo_entries > "$case_dir/after-entries"
+    same_file "$case_dir/after-entries" "$case_dir/repo-entries"
+    if [ -d "$before" ]; then same_tree "$repo/.claude" "$before"; else absent "$repo/.claude"; fi
+}
 check_usage() {
     run 2 "$repo" "$@"
     same_tree "$project" "$empty"
     same_tree "$test_home" "$empty"
     same_tree "$run_dir" "$empty"
     absent "$missing"
-    repo_entries > "$case_dir/after-entries"
-    same_file "$case_dir/after-entries" "$case_dir/repo-entries"
-    if [ -d "$before" ]; then same_tree "$repo/.claude" "$before"; else absent "$repo/.claude"; fi
+    same_repo
 }
 
 run_locked() {
@@ -129,6 +136,19 @@ run_locked() {
     ) > "$output" 2>&1 || actual_exit=$?
     [ "$actual_exit" -ne 77 ] || exit 77
     [ "$actual_exit" -eq 3 ] || fail "Expected exit 3 under the file lock, got $actual_exit: $(cat "$output")"
+}
+
+make_link() {
+    trap 'if [ -L "$link" ]; then rm -f -- "$link"; fi' 0
+    MSYS=winsymlinks:nativestrict ln -s "$destination" "$link" 2>/dev/null || :
+    if [ ! -L "$link" ] && command -v cygpath >/dev/null 2>&1; then
+        # Git Bash can leave an empty copy where the link should be.
+        if [ -d "$link" ]; then rmdir -- "$link" || exit 77; fi
+        if link_windows=$(cygpath -w "$link") && destination_windows=$(cygpath -w "$destination"); then
+            MSYS2_ARG_CONV_EXCL=/J cmd //c mklink /J "$link_windows" "$destination_windows" >/dev/null 2>&1 || :
+        fi
+    fi
+    [ -L "$link" ] || exit 77
 }
 
 check_case() {
@@ -165,17 +185,24 @@ check_case() {
             same_tree "$project" "$before" ;;
         C06)
             run 0 "$repo" "$project"
-            fixture "$project/.claude/$document"
+            live="$project/.claude/$document"
+            fixture "$live"
             cp -R "$project" "$before"
             run 1 "$repo" "$project"
-            grep -Fq 'Run with --force / -Force' "$output" || fail 'Modified-file remedy missing'
+            remedy="Run with --force / -Force to overwrite or remove them, or restore them from $project/.claude/team/pristine/."
+            grep -Fxq "$remedy" "$output" || fail 'Modified-file remedy missing'
+            same_tree "$project" "$before"
+            run 0 "$repo" "$project" --force --dry-run
+            grep -Fxq "would update $live (modified)" "$output" || fail 'Dry-run update did not report a modification'
+            no_writes
             same_tree "$project" "$before"
             run 0 "$repo" "$project" --force
-            same_file "$project/.claude/$document" "$repo/kit/.claude/$document"
-            fixture "$project/.claude/$document"
+            same_file "$live" "$repo/kit/.claude/$document"
+            fixture "$live"
             run 1 "$repo" "$project" --uninstall
             same_tree "$project" "$before"
             run 0 "$repo" "$project" --uninstall --force
+            grep -Fxq "remove $live (modified)" "$output" || fail 'Forced removal did not report a modification'
             same_tree "$project" "$empty" ;;
         C07)
             run 0 "$repo" "$project"
@@ -184,6 +211,11 @@ check_case() {
             same_file "$project/.claude/$settings" "$case_dir/settings"
             run 0 "$repo" "$project" --uninstall
             grep -Eq '^remove .*team-settings\.md \(Fable: off\)$' "$output" || fail 'Removed settings did not report Fable: off'
+            absent "$project/.claude/$settings"
+            run 0 "$repo" "$project"
+            printf '\nFable: on\n' >> "$project/.claude/$settings"
+            run 0 "$repo" "$project" --uninstall
+            grep -Fxq "remove $project/.claude/$settings (Fable: unreadable)" "$output" || fail 'Duplicate Fable lines were not reported as unreadable'
             absent "$project/.claude/$settings" ;;
         C08)
             make_next
@@ -200,6 +232,7 @@ check_case() {
             run 1 "$repo" "$project"
             same_tree "$project" "$before"
             run 0 "$repo" "$project" --force
+            grep -q '^downgraded ' "$output" || fail 'Forced downgrade summary missing'
             expect_version "$project" "$repo" ;;
         C09)
             make_next
@@ -237,6 +270,7 @@ check_case() {
         C11)
             test_home=$project
             run 0 "$repo" --user
+            grep -Fxq "Records are written to each project's .claude/team-records/ and are yours to commit or ignore." "$output" || fail 'User-level records note missing'
             expect_install "$test_home" "$repo"
             cp -R "$test_home" "$before"
             run 0 "$repo" --user
@@ -245,8 +279,7 @@ check_case() {
             run 0 "$repo" --user --uninstall
             same_tree "$test_home" "$empty" ;;
         C12)
-            repo_entries > "$case_dir/repo-entries"
-            if [ -d "$repo/.claude" ]; then cp -R "$repo/.claude" "$before"; fi
+            snapshot_repo
             missing="$case_dir/missing [a] project"
             check_usage
             check_usage --user "$project"
@@ -320,7 +353,14 @@ check_case() {
                     run 3 "$repo" "$project" --force
                 )
             fi
-            tr -d '\r' < "$output" | grep -Fxq "I/O error at $live. Fix the cause (for example a locked file or a directory you cannot write), then run the same command again." || fail 'I/O error did not give retry instructions'
+            message="I/O error at $live. Fix the cause (for example a locked file or a directory you cannot write), then run the same command again."
+            tr -d '\r' < "$output" | TEAM_KIT_TEST_IO_MESSAGE="$message" awk '
+                $0 == ENVIRON["TEAM_KIT_TEST_IO_MESSAGE"] {
+                    if ((getline) > 0 && /^Cause: ./) found = 1
+                    exit
+                }
+                END { exit !found }
+            ' || fail 'I/O error did not give retry instructions followed by a cause'
             run 0 "$repo" "$project" --force
             same_file "$live" "$repo/kit/.claude/$document" ;;
         C20)
@@ -347,16 +387,7 @@ check_case() {
             destination="$linked_project/.claude"
             link="$project/.claude"
             mkdir -p "$destination"
-            trap 'if [ -L "$link" ]; then rm -f -- "$link"; fi' 0
-            MSYS=winsymlinks:nativestrict ln -s "$destination" "$link" 2>/dev/null || :
-            if [ ! -L "$link" ] && command -v cygpath >/dev/null 2>&1; then
-                # Git Bash can leave an empty copy where the link should be.
-                if [ -d "$link" ]; then rmdir -- "$link" || exit 77; fi
-                if link_windows=$(cygpath -w "$link") && destination_windows=$(cygpath -w "$destination"); then
-                    MSYS2_ARG_CONV_EXCL=/J cmd //c mklink /J "$link_windows" "$destination_windows" >/dev/null 2>&1 || :
-                fi
-            fi
-            [ -L "$link" ] || exit 77
+            make_link
             run 0 "$repo" "$project"
             expect_install "$linked_project" "$repo"
             run 0 "$repo" "$project" --uninstall
@@ -433,6 +464,125 @@ check_case() {
             grep -Fxq 'Rename or move your file, then run again.' "$output" || fail 'Foreign-path remedy missing'
             grep -Fxq "$project/.claude/$new_agent" "$output" || fail 'Foreign agent path missing'
             same_tree "$project" "$case_dir/before-next" ;;
+        C26)
+            other_runtime=$(command -v powershell || command -v pwsh) || exit 77
+            other_script="$repo/install.ps1"
+            other_project="$project"
+            other_home="$test_home"
+            if command -v cygpath >/dev/null 2>&1; then
+                other_script=$(cygpath -w "$other_script")
+                other_project=$(cygpath -w "$other_project")
+                other_home=$(cygpath -w "$other_home")
+            fi
+            (
+                cd -- "$run_dir" &&
+                    USERPROFILE="$other_home" MSYS2_ENV_CONV_EXCL=USERPROFILE MSYS2_ARG_CONV_EXCL='*' \
+                    "$other_runtime" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$other_script" "$other_project" </dev/null
+            ) > "$output" 2>&1 || fail "PowerShell installer failed: $(cat "$output")"
+            expect_install "$project" "$repo"
+            cp -R "$project" "$before"
+            run 0 "$repo" "$project"
+            no_writes
+            grep -q '^unchanged ' "$output" || fail 'Mixed install did not report unchanged'
+            same_tree "$project" "$before"
+            run 0 "$repo" "$project" --uninstall
+            same_tree "$project" "$empty" ;;
+        C27)
+            fixture "$project/.claude"
+            cp -R "$project" "$before"
+            run 1 "$repo" "$project"
+            grep -q '^Unsafe path:' "$output" || fail 'Install did not report an unsafe .claude file'
+            same_tree "$project" "$before"
+            run 1 "$repo" "$project" --uninstall
+            grep -q '^Unsafe path:' "$output" || fail 'Uninstall did not report an unsafe .claude file'
+            same_tree "$project" "$before" ;;
+        C28)
+            run 0 "$repo" "$project"
+            printf '0.3\n' > "$project/.claude/team/VERSION"
+            cp -R "$project" "$before"
+            run 1 "$repo" "$project"
+            grep -q '^Invalid installed version:' "$output" || fail 'Invalid installed version diagnostic missing'
+            same_tree "$project" "$before" ;;
+        C29)
+            copy_kit
+            fixture "$next/kit/.claude/team-records/x.md"
+            run 2 "$next" "$project"
+            grep -q '^Reserved kit path:' "$output" || fail 'Reserved kit path diagnostic missing'
+            same_tree "$project" "$empty"
+            same_tree "$test_home" "$empty"
+            same_tree "$run_dir" "$empty" ;;
+        C30)
+            link="$project/.claude/rules"
+            destination="$case_dir/linked-target"
+            fixture "$destination/notes.md"
+            mkdir -p "$project/.claude"
+            cp -R "$project" "$before"
+            cp -R "$destination" "$case_dir/before-target"
+            make_link
+            link_target=$(cd -P -- "$link" && pwd -P)
+            run 1 "$repo" "$project"
+            grep -Fq 'link .claude itself instead' "$output" || fail 'Linked rules remedy missing'
+            [ -L "$link" ] && [ "$(cd -P -- "$link" && pwd -P)" = "$link_target" ] || fail 'Rules link changed'
+            same_tree "$destination" "$case_dir/before-target"
+            rm -f -- "$link"
+            same_tree "$project" "$before" ;;
+        C31)
+            snapshot_repo
+            run 0 "$repo" --help
+            grep -q '^Usage:' "$output" || fail 'Help usage missing'
+            no_writes
+            same_tree "$project" "$empty"
+            same_tree "$test_home" "$empty"
+            same_tree "$run_dir" "$empty"
+            same_repo ;;
+        C32)
+            notes="$project/.claude/team/pristine/notes.md"
+            fixture "$notes"
+            cp -R "$project" "$before"
+            run 1 "$repo" "$project"
+            grep -Fxq "Path blocks installation: $notes" "$output" || fail 'Install did not report foreign pristine notes'
+            same_tree "$project" "$before"
+            run 1 "$repo" "$project" --uninstall
+            grep -Fxq "Path blocks installation: $notes" "$output" || fail 'Uninstall did not report foreign pristine notes'
+            same_tree "$project" "$before" ;;
+        C33)
+            make_next
+            extra=extra/team-extra.md
+            fixture "$next/kit/.claude/$extra"
+            run 0 "$next" "$project"
+            same_file "$project/.claude/$extra" "$next/kit/.claude/$extra"
+            run 0 "$repo" "$project" --force
+            absent "$project/.claude/extra"
+            absent "$project/.claude/team/pristine/extra"
+            run 0 "$next" "$project"
+            same_file "$project/.claude/$extra" "$next/kit/.claude/$extra"
+            run 0 "$next" "$project" --uninstall
+            same_tree "$project" "$empty" ;;
+        C34)
+            run 0 "$repo" "$project"
+            escape=$(printf '\033')
+            pristine="$project/.claude/team/pristine"
+            fixture "$pristine/junk${escape}name.txt" 2>/dev/null || exit 77
+            cp -R "$project" "$before"
+            run 0 "$repo" "$project" --uninstall --dry-run
+            if grep -Fq "$escape" "$output"; then fail 'Dry-run output contains an escape byte'; fi
+            grep -Fxq "would remove $pristine/junk?name.txt" "$output" || fail 'Pristine junk path was not sanitized'
+            no_writes
+            same_tree "$project" "$before" ;;
+        C35)
+            run 0 "$repo" --user
+            run 0 "$repo" "$project"
+            precedence_note='A project install takes precedence over a user-level install in that project.'
+            grep -Fxq "$precedence_note" "$output" || fail 'Project precedence note missing'
+            run 0 "$repo" "$project" --uninstall
+            run 0 "$repo" --user --uninstall
+            same_tree "$project" "$empty"
+            same_tree "$test_home" "$empty" ;;
+        C36)
+            run 0 "$repo" "$project"
+            rm "$project/.claude/team/pristine/$agent"
+            run 0 "$repo" "$project" --uninstall
+            same_tree "$project" "$empty" ;;
         *) fail "Unknown case $1" ;;
     esac
 }
@@ -490,7 +640,18 @@ C22 read-only-kit
 C23 stage-leftover
 C24 uninstall-not-installed
 C25 adopt-live
+C26 mixed-installers
+C27 claude-file
+C28 invalid-version
+C29 reserved-kit-path
+C30 linked-rules
+C31 help
+C32 foreign-pristine
+C33 dropped-directory
+C34 control-characters
+C35 precedence
+C36 adopt-uninstall
 CASES
 printf '%s passed, %s failed, %s skipped\n' "$passed" "$failed" "$skipped"
-[ "$((passed + failed + skipped))" -eq 25 ] || fail 'Expected 25 case results'
+[ "$((passed + failed + skipped))" -eq 36 ] || fail 'Expected 36 case results'
 [ "$failed" -eq 0 ]
