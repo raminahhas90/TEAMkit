@@ -1,0 +1,144 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Require pass lines for the link and mixed-installer cases because skipped cases can leave a run green.
+jobs:
+  # Checks the sh installer with the default sh and with alternate shells on Unix.
+  sh:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run with the default sh
+        env:
+          TEST_SHELL: sh
+        run: &run-sh-suite |
+          if [[ "$TEST_SHELL" != sh ]]; then
+            if ! shell_path=$(command -v "$TEST_SHELL"); then
+              printf '%s was not found on this runner.\n' "$TEST_SHELL" >&2
+              exit 1
+            fi
+            shell_dir=$(mktemp -d)
+            trap 'rm -rf -- "$shell_dir"' EXIT
+            ln -s "$shell_path" "$shell_dir/sh"
+            export PATH="$shell_dir:$PATH"
+            if [[ $(command -v sh) != "$shell_dir/sh" || $(readlink "$shell_dir/sh") != "$shell_path" ]]; then
+              printf 'sh does not resolve through %s to %s.\n' "$shell_dir/sh" "$shell_path" >&2
+              exit 1
+            fi
+          fi
+
+          ls -l "$(command -v sh)"
+          log_dir="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            log_dir=$(cygpath -u "$log_dir")
+          fi
+          suite_log="$log_dir/test-$TEST_SHELL.log"
+          set -o pipefail
+          sh tests/test.sh 2>&1 | tee "$suite_log" || {
+            statuses=("${PIPESTATUS[@]}")
+            if (( statuses[0] != 0 )); then
+              exit "${statuses[0]}"
+            fi
+            exit "${statuses[1]}"
+          }
+
+          for pass_line in 'PASS C21 symlinked-target' 'PASS C26 mixed-installers' 'PASS C30 linked-rules'; do
+            if ! grep -Fxq -- "$pass_line" "$suite_log"; then
+              printf 'Missing suite output: %s\n' "$pass_line" >&2
+              exit 1
+            fi
+          done
+      - name: Run with bash as sh
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        env:
+          TEST_SHELL: bash
+        run: *run-sh-suite
+      - name: Run with dash as sh
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        env:
+          TEST_SHELL: dash
+        run: *run-sh-suite
+
+  # Checks the PowerShell installer with PowerShell 7 on all three OSes and Windows PowerShell on Windows.
+  powershell:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            shell: pwsh
+          - os: macos-latest
+            shell: pwsh
+          - os: windows-latest
+            shell: pwsh
+          - os: windows-latest
+            shell: powershell
+    steps:
+      - name: Validate matrix shell
+        shell: bash
+        env:
+          TEST_SHELL: ${{ matrix.shell }}
+        run: |
+          if [[ "$TEST_SHELL" != pwsh && "$TEST_SHELL" != powershell ]]; then
+            printf 'Unsupported matrix.shell value "%s". Expected pwsh or powershell.\n' "$TEST_SHELL" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run with PowerShell 7
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        env:
+          TEST_SHELL: ${{ matrix.shell }}
+          # GitHub-hosted runners can create symbolic links.
+          TEAMKIT_REQUIRE_RELATIVE_LINK: '1'
+        run: &run-powershell-suite |
+          Write-Output $PSVersionTable.PSVersion
+          Write-Output $PSVersionTable.PSEdition
+          $expectedEdition = if ($env:TEST_SHELL -eq 'powershell') { 'Desktop' } else { 'Core' }
+          if ($PSVersionTable.PSEdition -cne $expectedEdition) {
+            throw "Expected $expectedEdition edition for $($env:TEST_SHELL), got $($PSVersionTable.PSEdition)."
+          }
+          $majorVersion = $PSVersionTable.PSVersion.Major
+          if ($env:TEST_SHELL -eq 'pwsh' -and $majorVersion -lt 7) {
+            throw "Expected PowerShell 7 or later for pwsh, got $($PSVersionTable.PSVersion)."
+          }
+          if ($env:TEST_SHELL -eq 'powershell' -and $majorVersion -ne 5) {
+            throw "Expected PowerShell major version 5 for powershell, got $($PSVersionTable.PSVersion)."
+          }
+          $LASTEXITCODE = 0
+          $suiteLog = Join-Path $env:RUNNER_TEMP "test-$($env:TEST_SHELL).log"
+          & ./tests/test.ps1 2>&1 | Tee-Object -FilePath $suiteLog
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $suiteOutput = Get-Content -LiteralPath $suiteLog
+          foreach ($passLine in 'PASS C21 symlinked-target', 'PASS C26 mixed-installers', 'PASS C30 linked-rules') {
+            if ($suiteOutput -cnotcontains $passLine) { throw "Missing suite output: $passLine" }
+          }
+      - name: Run with Windows PowerShell
+        if: matrix.shell == 'powershell'
+        shell: powershell
+        env:
+          TEST_SHELL: ${{ matrix.shell }}
+        run: *run-powershell-suite

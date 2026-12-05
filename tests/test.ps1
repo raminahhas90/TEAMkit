@@ -203,9 +203,31 @@ function Save-HomeSnapshot {
     Copy-Tree $testHome $snapshot
     $snapshot
 }
-function New-DirectoryLink($link, $destination) {
+function New-DirectoryLink($link, $destination, $relativeTargetParts) {
     $linkTypes = 'SymbolicLink', 'Junction'
-    Push-Location -LiteralPath ([IO.Path]::GetDirectoryName($link))
+    $linkFolder = [IO.Path]::GetDirectoryName($link)
+    if ($relativeTargetParts) {
+        if ([IO.Directory].GetMethod('CreateSymbolicLink')) {
+            $relativeTarget = $relativeTargetParts -join [IO.Path]::DirectorySeparatorChar
+            $created = $null
+            try {
+                $created = [IO.Directory]::CreateSymbolicLink($link, $relativeTarget)
+                if ([IO.Directory]::Exists($link) -and $created.LinkTarget) {
+                    $targetPath = [IO.Path]::GetFullPath([IO.Path]::Combine($linkFolder, $created.LinkTarget))
+                    $comparison = [StringComparison]::Ordinal
+                    if ($windows) { $comparison = [StringComparison]::OrdinalIgnoreCase }
+                    if ([string]::Equals($targetPath, [IO.Path]::GetFullPath($destination), $comparison)) {
+                        return 'SymbolicLink'
+                    }
+                }
+            } catch { } # Fall back when symbolic link creation or validation fails.
+            if ($created) {
+                try { $created.Delete() } catch { }
+            }
+        }
+        if ($windows) { $linkTypes = @('Junction') }
+    }
+    Push-Location -LiteralPath $linkFolder
     try {
         foreach ($itemType in $linkTypes) {
             if ($itemType -eq 'Junction' -and -not $windows) { break }
@@ -220,7 +242,7 @@ function New-DirectoryLink($link, $destination) {
 function Remove-DirectoryLink($link) {
     $linkType = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue |
         Select-Object -ExpandProperty LinkType
-    if ($linkType -in 'SymbolicLink', 'Junction') { [IO.Directory]::Delete($link) }
+    if ($linkType -in 'SymbolicLink', 'Junction') { (Get-Item -LiteralPath $link -Force).Delete() }
 }
 
 function Test-Case($id) {
@@ -509,10 +531,32 @@ function Test-Case($id) {
             $destination = Join-Path $linkedProject '.claude'
             $link = Join-Path $project '.claude'
             New-Directory $destination
-            $linkType = New-DirectoryLink $link $destination
-            if (-not $linkType) { return 'skip' }
+            $linkType = New-DirectoryLink $link $destination @('..', 'linked-target', '.claude')
+            $requireRelativeLink = [IO.Directory].GetMethod('CreateSymbolicLink') -and
+                (-not $windows -or $env:TEAMKIT_REQUIRE_RELATIVE_LINK -eq '1')
+            if (-not $linkType -and -not $requireRelativeLink) { return 'skip' }
             try {
+                if ($requireRelativeLink -and $linkType -ne 'SymbolicLink') {
+                    throw 'Expected a symbolic link for the C21 target'
+                }
+                $linkItem = Get-Item -LiteralPath $link -Force
+                if ($requireRelativeLink -and (-not $linkItem.LinkTarget -or [IO.Path]::IsPathRooted($linkItem.LinkTarget))) {
+                    throw 'Expected a relative stored target for the C21 symbolic link'
+                }
+                $linkTarget = $linkItem.Target
+                if ($linkTarget -is [array]) { $linkTarget = $linkTarget[0] }
+                $rooted = [IO.Path]::IsPathRooted($linkTarget)
+                if (-not $rooted) {
+                    $linkTarget = [IO.Path]::Combine($project, $linkTarget)
+                }
                 Run-Installer 0 $repo @($project)
+                $linkNotes = @($installerOutput -cmatch '^Note: .* is a link to ')
+                if ($linkNotes.Count -ne 1) {
+                    throw 'Expected exactly one link note'
+                }
+                if (-not $linkNotes[0].EndsWith(" is a link to $linkTarget.", [StringComparison]::Ordinal)) {
+                    throw "Expected link note to end with ' is a link to $linkTarget.'"
+                }
                 Assert-Install $linkedProject $repo
                 Run-Installer 0 $repo @($project, '-Uninstall')
                 if ((Get-Item -LiteralPath $link -Force).LinkType -ne $linkType) { throw 'Target link was removed' }

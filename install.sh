@@ -1,8 +1,10 @@
 #!/bin/sh
 # ---- contract header ----
-# Install, repair, upgrade, downgrade or uninstall the Claude Code team governance kit.
+# Install, repair, upgrade, downgrade or uninstall TEAMkit, the team governance kit for Claude Code.
 # Target --user or an existing project. Flags: --uninstall, --force, --dry-run, -h or --help.
-# This installer prints the physical path, while install.ps1 prints the full path as given.
+# install.sh prints physical paths and names a linked .claude's fully resolved destination.
+# install.ps1 prints the target and its plan as full paths without resolving links, and names a linked .claude's
+# target as stored (joined to the link's folder when relative).
 # Exit codes: 0 success, 1 refusal, 2 usage or kit error, 3 I/O error or a changed path.
 # Byte-exact copies in team/pristine establish ownership. Without VERSION, only current payload paths are trusted.
 # With VERSION present, a live file without a pristine copy is adopted if its bytes match the kit.
@@ -58,7 +60,8 @@ precedence_note() {
     fi
 }
 
-# Print the target link and its destination. Arguments: none. Reads target, display, nl and resolver inputs.
+# Print the target link and its destination. Arguments: none.
+# Reads target, display, nl, precedence and resolver inputs.
 # Sets link_destination.
 link_note() {
     if [ -L "$target" ] && [ -d "$target" ]; then
@@ -303,6 +306,7 @@ is_settings() {
 # Test adoption of a regular live payload file. Arguments: relative path and absolute live path.
 # Reads old, pristine, kit, kind, probe_path and probe inputs.
 # Sets adopt_live_kind, adopt_live_path, adopt_copy_kind, compare_status and was_removed scratch.
+# Restores kind and probe_path before returning.
 can_adopt() {
     [ -n "$old" ] || return 1
     adopt_live_kind="$kind"
@@ -1061,7 +1065,7 @@ read_kit() {
 }
 
 # Run the installer. Arguments: command-line tokens. Reads flags, $0, HOME, version_path and called functions' inputs.
-# Sets precedence and the argument, path, kit, installation and plan state through the documented functions.
+# Sets precedence and the argument, target, kit, installation and plan state through the documented functions.
 main() {
     if [ ! -f "$0" ]; then
         usage_error 'Cannot resolve the script directory. Run the installer from its file: sh install.sh <project-dir>'

@@ -1,6 +1,6 @@
 # Working on this repository
 
-This repository is the source of a public, generic team-governance kit for Claude Code, for anyone, on any project.
+This repository is the source of TEAMkit, a public, generic team-governance kit for Claude Code, for anyone, on any project.
 
 - `kit/` is the payload a user copies into their own project. Claude Code loads a subdirectory's `.claude/rules/`
   files on demand when Claude reads or edits a file there, so `kit/.claude/rules/team-governance.md` can enter a

@@ -1,7 +1,9 @@
 # ---- contract header ----
-# Install, repair, upgrade, downgrade or uninstall the Claude Code team governance kit.
+# Install, repair, upgrade, downgrade or uninstall TEAMkit, the team governance kit for Claude Code.
 # Target -User or an existing project. Flags: -Uninstall, -Force, -DryRun, -h or -Help.
-# This installer prints the full path as given, while install.sh prints the physical path.
+# install.sh prints physical paths and names a linked .claude's fully resolved destination.
+# install.ps1 prints the target and its plan as full paths without resolving links, and names a linked .claude's
+# target as stored (joined to the link's folder when relative).
 # Exit codes: 0 success, 1 refusal, 2 usage or kit error, 3 I/O error or a changed path.
 # Byte-exact copies in team/pristine establish ownership. Without VERSION, only current payload paths are trusted.
 # With VERSION present, a live file without a pristine copy is adopted if its bytes match the kit.
@@ -74,10 +76,16 @@ function Write-PrecedenceNote {
 # sh: link_note. Arguments: none. Reads target and display. Sets ioPath through Test-Link.
 function Write-LinkNote {
     if ([IO.Directory]::Exists($script:target) -and (Test-Link $script:target)) {
-        $destination = [string](Get-Item -LiteralPath $script:target -Force).Target
+        $destination = (Get-Item -LiteralPath $script:target -Force).Target
+        if ($destination -is [array]) {
+            $destination = $destination[0]
+        }
+        if ([string]::IsNullOrEmpty($destination)) {
+            throw 'Link target is missing.'
+        }
         if (-not [IO.Path]::IsPathRooted($destination)) {
             $parent = [IO.Path]::GetDirectoryName($script:target)
-            $destination = [IO.Path]::GetFullPath([IO.Path]::Combine($parent, $destination))
+            $destination = [IO.Path]::Combine($parent, $destination)
         }
         "Note: $script:display is a link to $(Format-Path $destination)."
     }
@@ -673,7 +681,8 @@ function Add-VersionPlacement {
     }
 }
 
-# sh: empty_dir. Arguments: relative directory path. Reads target, uninstall, payload, pristine, separator and probe inputs.
+# sh: empty_dir. Arguments: relative directory path.
+# Reads target, uninstall, payload, pristine, separator and probe inputs.
 # Sets ioPath and plan state.
 function Add-EmptyDirectoryRemoval($relative) {
     if (-not $script:uninstall) {
@@ -1049,7 +1058,7 @@ function Read-Kit {
 
 # sh: main. Arguments: command-line tokens.
 # Reads flags, PSScriptRoot, windows, home environment, versionPath and called functions' inputs.
-# Sets homeDir, unixTest, precedence and the argument, path, kit, installation and plan state via the functions above.
+# Sets homeDir, unixTest, precedence and the argument, target, kit, installation and plan state via the functions above.
 function Invoke-Installer($tokens) {
     if (-not $PSScriptRoot) {
         $command = Get-InstallerCommand

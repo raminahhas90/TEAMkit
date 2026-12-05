@@ -389,6 +389,13 @@ check_case() {
             mkdir -p "$destination"
             make_link
             run 0 "$repo" "$project"
+            [ "$(grep -c '^Note: .* is a link to ' "$output")" -eq 1 ] || fail 'Expected exactly one link note'
+            link_target=$(cd -P -- "$destination" && pwd -P) || fail 'Cannot resolve link destination'
+            link_note=$(grep '^Note: .* is a link to ' "$output")
+            case "$link_note" in
+                *" is a link to $link_target.") ;;
+                *) fail "Expected link note to end with ' is a link to $link_target.'" ;;
+            esac
             expect_install "$linked_project" "$repo"
             run 0 "$repo" "$project" --uninstall
             [ -L "$link" ] && [ -d "$destination" ] || fail 'Target link or directory was removed'

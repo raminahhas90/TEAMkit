@@ -59,13 +59,13 @@ Alongside the per-seat table, give the same counts grouped by reported model for
 
 ## Example
 
-File `2026-01-12-retry-limit-and-handbook.md`
+File `2027-01-12-retry-limit-and-handbook.md`
 
 ```markdown
 # Add a retry limit and plan the handbook structure
-Date: 2026-01-12
+Date: 2027-01-12
 Lead model: opus
-Kit version: 0.3.0
+Kit version: 0.4.0
 Install level: project
 Fable: auto (disabled)
 
@@ -82,7 +82,7 @@ Fable: auto (disabled)
 - #2 ⚠ This agent switched to haiku because its earlier model could not be used.
 
 ## Revisions
-- 2026-01-13 #2: useful -> wrong (cause: seat). The limit skipped the main retry path.
+- 2027-01-13 #2: useful -> wrong (cause: seat). The limit skipped the main retry path.
 
 ## Team
 | Seat | Runs | useful | wrong | serious | none | Fallbacks from |
