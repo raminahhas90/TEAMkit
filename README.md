@@ -1,7 +1,7 @@
 # TEAMkit
 [![test](https://github.com/raminahhas90/TEAMkit/actions/workflows/test.yml/badge.svg)](https://github.com/raminahhas90/TEAMkit/actions/workflows/test.yml)
 
-TEAMkit 0.4.0 gives Claude Code rules for sharing work. The main model in a session, called the lead, routes tasks by their size and whether they are sensitive. It can ask four named subagents, called seats, to help. The rules tell the lead when to ask two seats for independent views, what to do when a seat cannot run, and how to keep a session record.
+TEAMkit 0.5.0 gives Claude Code rules for sharing work. The main model in a session, called the lead, routes tasks by their size and whether they are sensitive. It can ask four named subagents, called seats, to help. The rules tell the lead when to ask two seats for independent views, what to do when a seat cannot run, and how to keep a session record.
 
 ## How it works
 
@@ -9,11 +9,11 @@ Claude Code loads rules in the project's `.claude/rules/` folder at the start of
 
 | Seat | Model | Effort | Takes |
 | --- | --- | --- | --- |
-| Lead | Session model (Opus or Fable) | Session effort | Routes work, relays answers, reviews results, and makes decisions. Does trivial non-sensitive work and work assigned to it by the fallback rules. |
+| Lead | Session model (Opus or Fable) | Session effort | Routes work, relays answers, reviews results, makes decisions, and keeps the session record. Does the work the fallback rules assign to it. |
 | `team-fable-medium` | fable | medium | Sensitive work only, while Fable is on. |
 | `team-opus-high` | opus | high | Complex work, and sensitive work while Fable is off or the Fable seat is unavailable. |
 | `team-sonnet-xhigh` | sonnet | xhigh | Hard and medium work. |
-| `team-sonnet-high` | sonnet | high | Easy work. |
+| `team-sonnet-high` | sonnet | high | Trivial and easy work. |
 
 The lead sizes code and non-code tasks by what a mistake would cost. If unsure between two sizes, it picks the larger one.
 
@@ -35,7 +35,7 @@ When a seat cannot run, the lead uses this fallback order for the work.
 
 Sensitive work stays with Opus or Fable. If neither a seat nor the lead can take the work on either model, the lead stops the sensitive work and tells you.
 
-Only the lead starts seats and relays between them. The seats lack the `Agent` and `SendMessage` tools. Each brief starts with `Mode: do`, `Mode: advise`, or `Mode: review`. The lead records seat runs and decisions in one file for the session.
+Only the lead starts seats and relays between them. The seats lack the `Agent` and `SendMessage` tools. Each brief starts with `Mode: do`, `Mode: advise`, or `Mode: review`. The lead records seat runs, its own tasks, and decisions in one file for the session.
 
 ## Requirements
 
@@ -48,11 +48,11 @@ Only the lead starts seats and relays between them. The seats lack the `Agent` a
 Clone the release tag, then enter the downloaded folder.
 
 ```sh
-git clone --branch v0.4.0 https://github.com/raminahhas90/TEAMkit.git
+git clone --branch v0.5.0 https://github.com/raminahhas90/TEAMkit.git
 cd TEAMkit
 ```
 
-You can also download and unpack the source archive for `v0.4.0` from [GitHub Releases](https://github.com/raminahhas90/TEAMkit/releases).
+You can also download and unpack the source archive for `v0.5.0` from [GitHub Releases](https://github.com/raminahhas90/TEAMkit/releases).
 
 Run the installer from the clone or unpacked folder. Piping the installer from a URL is refused with exit code 2. For a project install, use an existing project folder. Choose one command below. Replace the folder placeholder with your project folder, and put the path in quotes if it contains spaces. On Windows, do not end a quoted folder path with a backslash. Write `"C:\My Project"`, not `"C:\My Project\"`.
 
@@ -102,7 +102,7 @@ The installer does not touch `CLAUDE.md`, `AGENTS.md`, or `.claude/team-records/
 
 The installer accepts a `.claude` folder that is itself a link or junction and prints a note with its destination. It refuses links below `.claude` on paths it needs to use.
 
-The installer prints each action, such as `create`, `update`, `keep`, or `remove`, then a line such as `installed 0.4.0 <path>`. Running the same version again on an intact install reports `unchanged`.
+The installer prints each action, such as `create`, `update`, `keep`, or `remove`, then a line such as `installed 0.5.0 <path>`. Running the same version again on an intact install reports `unchanged`.
 
 ## Upgrade, uninstall and other options
 
@@ -155,7 +155,7 @@ No Claude plan uses a Fable model by default. Depending on your plan and seat ti
 
 At the first entry, the lead creates one Markdown file for the session. It is named `<YYYY-MM-DD>-<slug>.md` and goes in the project's `.claude/team-records/`, even with a user-level install. The lead uses the format in the project's `.claude/team/RECORD.md` or in `~/.claude/team/RECORD.md` for a user-level install alone.
 
-The header gives the date, lead model, kit version, install level, and Fable state. There is a row for each seat run, with a few words about the task, its size, whether it is sensitive, the seat, mode, model, marks, and a verdict with a one-line reason. A handoff run appears as a decision row. The file also lists model substitutions, dated revisions, and a per-seat Team table.
+The header gives the date, lead model, kit version, install level, and Fable state. Each seat run and each task the lead does itself gets a row: a few words about the task, its size, whether it is sensitive, the seat, mode, model, and marks, plus a verdict with a one-line reason. A handoff run appears as a decision row. The file also lists model substitutions, dated revisions, and a per-seat Team table.
 
 The verdict labels are `useful`, `wrong`, `serious`, and `none`. The lead assigns them by judgement, without measuring performance. The rules tell the lead to keep secrets, credentials, personal data, and copied content from your work out of the record.
 
@@ -181,7 +181,7 @@ In `0.x`, a MINOR release may change routing or the record format. Each such cha
 
 ## Verify a release
 
-Starting with `v0.4.0`, each release tag and the commit it points to are signed with the SSH ed25519 key of Rami Nahhas, GitHub account `raminahhas90`. GitHub shows these signatures as Verified.
+Starting with `v0.5.0`, each release tag and the commit it points to are signed with the SSH ed25519 key of Rami Nahhas, GitHub account `raminahhas90`. GitHub shows these signatures as Verified.
 
 To verify locally, you need Git 2.34 or later and an OpenSSH `ssh-keygen` that supports `-Y verify` and `-Y find-principals`. First, put this line in a file named `allowed_signers`.
 
@@ -201,8 +201,8 @@ The commands below need a Git clone because a source archive has no tags or sign
 
 ```sh
 git config gpg.ssh.allowedSignersFile "<absolute-path-to-allowed_signers>"
-git verify-tag v0.4.0
-git verify-commit "v0.4.0^{commit}"
+git verify-tag v0.5.0
+git verify-commit "v0.5.0^{commit}"
 ```
 
 Both verification commands should report `Good "git" signature`.

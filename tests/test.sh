@@ -483,8 +483,10 @@ check_case() {
             fi
             (
                 cd -- "$run_dir" &&
-                    USERPROFILE="$other_home" MSYS2_ENV_CONV_EXCL=USERPROFILE MSYS2_ARG_CONV_EXCL='*' \
-                    "$other_runtime" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$other_script" "$other_project" </dev/null
+                    HOME="$test_home" USERPROFILE="$other_home" \
+                    MSYS2_ENV_CONV_EXCL=USERPROFILE MSYS2_ARG_CONV_EXCL='*' \
+                    "$other_runtime" -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+                    -File "$other_script" "$other_project" </dev/null
             ) > "$output" 2>&1 || fail "PowerShell installer failed: $(cat "$output")"
             expect_install "$project" "$repo"
             cp -R "$project" "$before"

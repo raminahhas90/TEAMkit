@@ -1,4 +1,5 @@
 # Run the installer properties in isolated projects using the root and next kits.
+# Installer children use test homes. Unix keeps PowerShell state out. Windows allows only paths from empty-script runs.
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -46,14 +47,28 @@ function Assert-File($path, $expected) {
     Assert-Bytes $path ([IO.File]::ReadAllBytes($expected))
 }
 function Assert-Paths($actual, $expected, $path) {
-    if ($actual.Count -ne $expected.Count) { throw "Different entry count in $path" }
     [Array]::Sort($actual, [StringComparer]::Ordinal)
     [Array]::Sort($expected, [StringComparer]::Ordinal)
-    for ($i = 0; $i -lt $actual.Count; $i++) {
-        if ($actual[$i] -cne $expected[$i]) { throw "Unexpected entry $($actual[$i]) in $path" }
+    $message = $null
+    if ($actual.Count -ne $expected.Count) {
+        $message = "Different entry count in $path"
+    } else {
+        for ($i = 0; $i -lt $actual.Count; $i++) {
+            if (-not [string]::Equals($actual[$i], $expected[$i], [StringComparison]::Ordinal)) {
+                $message = "Different entries in $path"
+                break
+            }
+        }
     }
+    if ($null -eq $message) { return }
+
+    $actualSet = [Collections.Generic.HashSet[string]]::new($actual, [StringComparer]::Ordinal)
+    $expectedSet = [Collections.Generic.HashSet[string]]::new($expected, [StringComparer]::Ordinal)
+    $onlyActual = @($actual | Where-Object { -not $expectedSet.Contains($_) } | Select-Object -First 10)
+    $onlyExpected = @($expected | Where-Object { -not $actualSet.Contains($_) } | Select-Object -First 10)
+    throw "$message. Only in actual [$($onlyActual -join ', ')]. Only in expected [$($onlyExpected -join ', ')]."
 }
-function Assert-Tree($path, $expected) {
+function Assert-Tree($path, $expected, [string[]]$allowed = @()) {
     if (-not [IO.Directory]::Exists($path)) { throw "Missing directory $path" }
     [string[]]$actualPaths = @(Get-ChildItem -LiteralPath $path -Recurse -Force | ForEach-Object {
         $_.FullName.Substring($path.Length + 1)
@@ -61,6 +76,11 @@ function Assert-Tree($path, $expected) {
     [string[]]$expectedPaths = @(Get-ChildItem -LiteralPath $expected -Recurse -Force | ForEach-Object {
         $_.FullName.Substring($expected.Length + 1)
     })
+    if ($allowed.Count -gt 0) {
+        $allowedSet = [Collections.Generic.HashSet[string]]::new($allowed, [StringComparer]::Ordinal)
+        $expectedSet = [Collections.Generic.HashSet[string]]::new($expectedPaths, [StringComparer]::Ordinal)
+        $actualPaths = @($actualPaths | Where-Object { -not $allowedSet.Contains($_) -or $expectedSet.Contains($_) })
+    }
     Assert-Paths $actualPaths $expectedPaths $path
     foreach ($relative in $expectedPaths) {
         $actualEntry = Join-Path $path $relative
@@ -73,22 +93,82 @@ function Assert-Tree($path, $expected) {
 function Assert-Absent($path) {
     if (Test-Path -LiteralPath $path) { throw "Unexpected path $path" }
 }
-function Run-Installer($expectedExit, $installer, [string[]]$arguments = @()) {
+function Invoke-ChildHost($childHome, $stateRoot, $scriptFile, [string[]]$arguments = @()) {
     $homeVariable = 'HOME'
     if ($windows) {
         $homeVariable = 'USERPROFILE'
     }
-    $savedHome = [Environment]::GetEnvironmentVariable($homeVariable, 'Process')
-    Push-Location -LiteralPath $runDir
+    $childEnvironment = @{}
+    # On Windows both hosts resolve their state from USERPROFILE regardless of XDG_*.
+    if (-not $windows) {
+        $childEnvironment = @{
+            XDG_CACHE_HOME = Join-Path $stateRoot 'cache'
+            XDG_DATA_HOME = Join-Path $stateRoot 'data'
+            XDG_CONFIG_HOME = Join-Path $stateRoot 'config'
+        }
+        foreach ($path in $childEnvironment.Values) { New-Directory $path }
+    }
+    $childEnvironment[$homeVariable] = $childHome
+    $savedEnvironment = @{}
     try {
-        [Environment]::SetEnvironmentVariable($homeVariable, $testHome, 'Process')
+        foreach ($name in $childEnvironment.Keys) {
+            $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            [Environment]::SetEnvironmentVariable($name, $childEnvironment[$name], 'Process')
+        }
         $ErrorActionPreference = 'Continue'
         $PSNativeCommandUseErrorActionPreference = $false
-        $script:installerOutput = @(& $hostExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $installer 'install.ps1') @arguments 2>&1 |
+        $output = @(& $hostExe -NoProfile -ExecutionPolicy Bypass -File $scriptFile @arguments 2>&1 |
             ForEach-Object { $_.ToString() })
-        $actualExit = $LASTEXITCODE
+        return @{ Output = $output; ExitCode = $LASTEXITCODE }
     } finally {
-        [Environment]::SetEnvironmentVariable($homeVariable, $savedHome, 'Process')
+        foreach ($name in $savedEnvironment.Keys) {
+            $value = $savedEnvironment[$name]
+            if ($null -eq $value) { $value = [NullString]::Value }
+            [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+        }
+    }
+}
+# List the exact paths a bare child of this host creates in an empty home.
+# Home comparisons tolerate only these paths, and the list never includes .claude or anything under it.
+# On Unix the list must be empty because XDG_* keeps host state outside the home.
+function Get-HostStatePaths {
+    $controlDir = Join-Path ([IO.Path]::GetTempPath()) ('team-kit-host-' + [guid]::NewGuid().ToString('N'))
+    $controlHome = Join-Path $controlDir 'home'
+    $stateRoot = Join-Path $controlDir 'host state'
+    $workDir = Join-Path $controlDir 'cwd'
+    $scriptFile = Join-Path $controlDir 'empty.ps1'
+    try {
+        New-Directory $controlHome
+        New-Directory $stateRoot
+        New-Directory $workDir
+        [IO.File]::WriteAllText($scriptFile, '')
+        Push-Location -LiteralPath $workDir
+        try {
+            $child = Invoke-ChildHost $controlHome $stateRoot $scriptFile
+            if ($child.ExitCode -ne 0) {
+                throw "Host state probe exited with $($child.ExitCode). $($child.Output -join ' ')"
+            }
+            $claudePrefix = '.claude' + [IO.Path]::DirectorySeparatorChar
+            foreach ($entry in (Get-ChildItem -LiteralPath $controlHome -Recurse -Force)) {
+                $relative = $entry.FullName.Substring($controlHome.Length + 1)
+                if ($relative -ieq '.claude' -or
+                    $relative.StartsWith($claudePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+                    throw "Host state probe wrote to $relative"
+                }
+                $relative
+            }
+        } finally { Pop-Location }
+    } finally {
+        if ([IO.Directory]::Exists($controlDir)) { [IO.Directory]::Delete($controlDir, $true) }
+    }
+}
+function Run-Installer($expectedExit, $installer, [string[]]$arguments = @()) {
+    Push-Location -LiteralPath $runDir
+    try {
+        $child = Invoke-ChildHost $testHome $hostStateRoot (Join-Path $installer 'install.ps1') $arguments
+        $script:installerOutput = $child.Output
+        $actualExit = $child.ExitCode
+    } finally {
         Pop-Location
     }
     if ($actualExit -ne $expectedExit) {
@@ -119,8 +199,7 @@ function Assert-Install($path, $installer, [switch]$UserHome) {
     Copy-Tree $kit (Join-Path $expected '.claude/team/pristine')
     Write-Latin1 (Join-Path $expected '.claude/team/VERSION') "$(Get-Version $installer)`n"
     if ($UserHome) {
-        # Windows PowerShell can create AppData\Roaming in the redirected home.
-        Assert-Tree (Join-Path $path '.claude') (Join-Path $expected '.claude')
+        Assert-Tree $path $expected $hostStatePaths
     } else { Assert-Tree $path $expected }
 }
 function Set-FableOff($path) {
@@ -189,17 +268,15 @@ function Assert-RepoSnapshot($repoEntries) {
 function Assert-Usage([string[]]$arguments = @()) {
     Run-Installer 2 $repo $arguments
     Assert-Tree $project $empty
-    Assert-Absent (Join-Path $testHome '.claude')
+    Assert-Tree $testHome $empty $hostStatePaths
     Assert-Tree $runDir $empty
     Assert-Absent $missing
     Assert-RepoSnapshot $repoEntries
 }
-function Save-HomeSnapshot {
-    if ($PSVersionTable.PSEdition -eq 'Desktop') {
-        # Windows PowerShell can create AppData\Roaming in the redirected home.
-        New-Directory (Join-Path $testHome 'AppData/Roaming')
-    }
+# Write a user file into the test home, then return the path to a copy of the home.
+function New-HomeSnapshot {
     $snapshot = Join-Path $caseDir 'before-home'
+    Write-Fixture (Join-Path $testHome 'notes.md')
     Copy-Tree $testHome $snapshot
     $snapshot
 }
@@ -389,6 +466,7 @@ function Test-Case($id) {
             Assert-Tree $homeClaude $before
             Run-Installer 0 $repo @('-User', '-Uninstall')
             Assert-Absent $homeClaude
+            Assert-Tree $testHome $empty $hostStatePaths
         }
         'C12' {
             [string[]]$repoEntries = @(Save-RepoSnapshot)
@@ -709,11 +787,11 @@ function Test-Case($id) {
         'C29' {
             $next = New-KitCopy
             Write-Fixture (Join-Path $next 'kit/.claude/team-records/x.md')
-            $beforeHome = Save-HomeSnapshot
+            $beforeHome = New-HomeSnapshot
             Run-Installer 2 $next @($project)
             if (-not ($installerOutput -cmatch '^Reserved kit path:')) { throw 'Reserved kit path diagnostic missing' }
             Assert-Tree $project $empty
-            Assert-Tree $testHome $beforeHome
+            Assert-Tree $testHome $beforeHome $hostStatePaths
             Assert-Tree $runDir $empty
         }
         'C30' {
@@ -740,12 +818,12 @@ function Test-Case($id) {
         }
         'C31' {
             [string[]]$repoEntries = @(Save-RepoSnapshot)
-            $beforeHome = Save-HomeSnapshot
+            $beforeHome = New-HomeSnapshot
             Run-Installer 0 $repo @('-Help')
             if (-not ($installerOutput -cmatch '^Usage:')) { throw 'Help usage missing' }
             Assert-NoWrites
             Assert-Tree $project $empty
-            Assert-Tree $testHome $beforeHome
+            Assert-Tree $testHome $beforeHome $hostStatePaths
             Assert-Tree $runDir $empty
             Assert-RepoSnapshot $repoEntries
         }
@@ -794,7 +872,7 @@ function Test-Case($id) {
             Assert-Tree $project $before
         }
         'C35' {
-            $emptyHome = Save-HomeSnapshot
+            $beforeHome = New-HomeSnapshot
             Run-Installer 0 $repo @('-User')
             Run-Installer 0 $repo @($project)
             $precedenceNote = 'A project install takes precedence over a user-level install in that project.'
@@ -804,7 +882,7 @@ function Test-Case($id) {
             Run-Installer 0 $repo @($project, '-Uninstall')
             Run-Installer 0 $repo @('-User', '-Uninstall')
             Assert-Tree $project $empty
-            Assert-Tree $testHome $emptyHome
+            Assert-Tree $testHome $beforeHome $hostStatePaths
         }
         'C36' {
             Run-Installer 0 $repo @($project)
@@ -857,11 +935,19 @@ C36 adopt-uninstall
 $passed = 0
 $failed = 0
 $skipped = 0
+[string[]]$hostStatePaths = @(Get-HostStatePaths)
+if ($hostStatePaths.Count -eq 0) { "Host state in a child's home: none" }
+else { "Host state in a child's home: $($hostStatePaths -join ', ')" }
+if (-not $windows -and $hostStatePaths.Count -gt 0) {
+    throw ("PowerShell wrote its own state into a child's home on this OS despite " +
+        "XDG_CACHE_HOME, XDG_DATA_HOME and XDG_CONFIG_HOME: $($hostStatePaths -join ', ')")
+}
 foreach ($caseName in $cases) {
     $caseDir = Join-Path ([IO.Path]::GetTempPath()) ('team-kit-tests-' + [guid]::NewGuid().ToString('N'))
     $project = Join-Path $caseDir 'proj [a] b'
     $testHome = Join-Path $caseDir 'home [a] b'
     $runDir = Join-Path $caseDir 'cwd [a] b'
+    $hostStateRoot = Join-Path $caseDir 'host state'
     $empty = Join-Path $caseDir 'empty'
     $before = Join-Path $caseDir 'before'
     try {

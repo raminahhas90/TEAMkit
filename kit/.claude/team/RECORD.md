@@ -20,7 +20,7 @@ Whenever the lead model or Fable state changes later, add `Changed at #<n>: <fie
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 
 Number entries in order starting at 1. Add one row per seat run, except a handoff call, which gets only its decision row. Give each deliberation answer its own row and verdict. Add one row for each decision after a deliberation or a handoff. Use Mode `decision` and set Seat to the handoff seat when a handoff was made, or `lead` otherwise.
-Give the lead's own non-trivial work, including a fallback to the lead or sensitive work the lead does under Fallbacks, a row with Seat `lead`, Mode `do` and its applicable marks. Omit the lead's own trivial work.
+For each task the lead does itself, add a row with Seat `lead`, Mode `do` and its applicable marks. This includes work that falls back to the lead and sensitive work the lead does under Fallbacks. Skip `do` rows for the lead's own steps of running the team. Keep the `decision` rows described above.
 
 - Size is `trivial`, `easy`, `medium`, `hard` or `complex`. Sensitive is `yes` or `no`.
 - Mode is `do`, `advise`, `review` or `decision`.
@@ -65,7 +65,7 @@ File `2027-01-12-retry-limit-and-handbook.md`
 # Add a retry limit and plan the handbook structure
 Date: 2027-01-12
 Lead model: opus
-Kit version: 0.4.0
+Kit version: 0.5.0
 Install level: project
 Fable: auto (disabled)
 

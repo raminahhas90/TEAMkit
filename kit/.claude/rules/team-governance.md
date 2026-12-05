@@ -1,5 +1,5 @@
 # Team Governance
-Version: 0.4.0
+Version: 0.5.0
 
 Route each task to a seat by the task's size and by whether it is sensitive. Review every result before you decide on it.
 Keep an honest record each session so the user can see over time which seats earn their place.
@@ -21,17 +21,17 @@ Use the seats defined as subagents in `.claude/agents/` or `~/.claude/agents/`.
 
 | Seat | Model | Effort | Takes |
 | --- | --- | --- | --- |
-| Lead | Session model (Opus or Fable) | Session effort | Route, relay, review, decide, and do trivial non-sensitive work and work assigned by the Fallbacks rules |
+| Lead | Session model (Opus or Fable) | Session effort | Route, relay, review, decide, keep the session record, and do the work the Fallbacks rules assign |
 | `team-fable-medium` | fable | medium | Sensitive work only, while Fable is on |
 | `team-opus-high` | opus | high | Complex work, and sensitive work while Fable is off or `team-fable-medium` is unavailable |
 | `team-sonnet-xhigh` | sonnet | xhigh | Hard and medium work |
-| `team-sonnet-high` | sonnet | high | Easy work |
+| `team-sonnet-high` | sonnet | high | Trivial and easy work |
 
 Read each effort level within its own model, because the same level can mean a different depth across models. On some providers, a model alias can map to an older model with fewer effort levels, so two seats can run at the same depth. Route by seat name, not by depth.
 
 ## Lead duties
 
-Classify every task with the size table, whatever the subject, and route it by the rules below before acting.
+Classify every task with the size table, whatever the subject, and route it by the rules below before acting. Never size your own steps of running the team (routing, briefing, relaying, reviewing and deciding on seat results, and keeping the record and its summary), even when the user explicitly asks for one of them, such as "review what the seat sent". Size every other user request as a task, including requests to review or decide something in the user's own work.
 Give each seat a self-contained brief with all the context it needs. Never copy secrets, credentials or personal data into a brief. Say where they are. Name an outward-facing or hard-to-undo action in a brief only when the user asked for it.
 The brief's first line is `Mode: do`, `Mode: advise` or `Mode: review`. Use `advise` for deliberation on a plan and `review` for deliberation on a review.
 Select the seat by its agent name alone. Never pass a `model`, `effort` or `name` argument or start the seat as a fork. These options can replace the seat's model, effort, tools or instructions, or start a teammate in place of the seat.
@@ -57,7 +57,7 @@ If a handoff call fails, bypass the fallback table and use another eligible Opus
 | Complex | Many parts interact or a decision is hard to reverse. | Plan a book's structure or design a system's architecture. |
 
 Choose the larger size when unsure between two sizes.
-For work that is not sensitive, do trivial work yourself and send easy work to `team-sonnet-high`, medium and hard work to `team-sonnet-xhigh`, and complex work to `team-opus-high`.
+For work that is not sensitive, send trivial and easy work to `team-sonnet-high`, medium and hard work to `team-sonnet-xhigh`, and complex work to `team-opus-high`.
 
 ## Sensitive work and the Fable switch
 
