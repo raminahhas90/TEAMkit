@@ -29,7 +29,7 @@ For each task the lead does itself, add a row with Seat `lead`, Mode `do` and it
 - Put `lead below Opus` on every row written while the lead's model is neither Opus nor Fable. Put `degraded` on the decision row of a degraded deliberation and `no Opus or Fable decision` on the decision row it concerns.
 - Verdict is `useful`, `wrong` or `serious` according to the team governance verdict table. On a decision row it is the verdict on the plan or result that was deliberated or handed off, mapped as for any seat, and it is the handoff seat's verdict when a handoff was made. Record `accept` as `useful`. Record `accept with fixes` as `useful` for small fixes and `wrong` otherwise. Record `reject` as `serious` if the table's test for `serious` holds and `wrong` otherwise.
 - Use `none` if the run returned no result to judge. Give its cause in Reason, such as cut off, failed, refused or stopped.
-- Give a one-line Reason. If Fallbacks assigns the result to a different seat, also name the seat that was called.
+- Give a one-line Reason. If Fallbacks assigns the result to a different seat, also name the seat that was called. If a report exceeds its limit, write `report over limit` in Reason.
 
 Keep each cell to one line. Replace `|` with `/` in cell contents. Keep secrets, credentials, personal data and text copied from the user's work out of the record.
 
@@ -53,7 +53,7 @@ Update this table before your final answer to each user request once the session
 
 ## Summary across sessions
 
-When the user asks, rebuild the project's `.claude/team-records/SUMMARY.md` from every session file and replace the whole summary. Begin with this line. `These counts reflect the lead's judgement. They do not measure performance, and few runs prove little.`
+When the user asks, rebuild the project's `.claude/team-records/SUMMARY.md` from every session file and replace the whole summary. Put this exact text on the first line. `These counts reflect the lead's judgement. They do not measure performance, and few runs prove little.` Put nothing before it, including a heading or blank line. Check the first line once after writing the file and correct it if it differs.
 Include the date and the session files counted. For each seat, give Runs, useful, wrong, serious, none and the share of runs judged useful among runs with a verdict other than `none`. Use each entry's latest verdict. Show the share as a whole percent (for example, `67%`), or `-` when no run has a verdict other than `none`.
 Alongside the per-seat table, give the same counts grouped by reported model for entries whose reported model is known and differs from the recorded seat's own model. Exclude `lead` rows from these counts.
 
@@ -65,7 +65,7 @@ File `2027-01-12-retry-limit-and-handbook.md`
 # Add a retry limit and plan the handbook structure
 Date: 2027-01-12
 Lead model: opus
-Kit version: 0.5.0
+Kit version: 0.6.0
 Install level: project
 Fable: auto (disabled)
 
